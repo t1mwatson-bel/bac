@@ -253,12 +253,28 @@ def get_last_card_prediction(game, cycle):
     if game.get("is_ochko"):
         return None
 
-    # 3. Последняя карта должна быть 10
+        # 3. Последняя карта должна быть 10
     last_card = player[-1]
     last_rank = normalize_rank(last_card.get("rank"))
 
     if last_rank != "10":
         return None
+
+    # 3.1. Масть последней десятки должна отличаться
+    # от масти непосредственно предыдущей карты
+    if len(player) >= 2:
+        previous_card = player[-2]
+
+        last_suit = normalize_suit(last_card.get("suit"))
+        previous_suit = normalize_suit(previous_card.get("suit"))
+
+        if last_suit == previous_suit:
+            print(
+                f"⚠️ #N{game['game_number']}: "
+                f"последняя 10 и предыдущая карта одной масти — пропуск",
+                flush=True,
+            )
+            return None
 
     # 4. Ровно ОДНА 10 у игрока
     tens_count = sum(
