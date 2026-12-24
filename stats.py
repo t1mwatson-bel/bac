@@ -14,7 +14,8 @@ from config import (
 import bank as bank_module
 
 
-def generate_html_for_algorithm(algorithm, predictions, bank_state, file_name):
+def generate_html_for_algorithm(algorithm, predictions, bank_state, file_name,
+                                virtual=False, total_staked_override=None):
     """Генерирует HTML-страницу для конкретного алгоритма."""
     
     # 1. Фильтруем прогнозы только для этого алгоритма
@@ -41,6 +42,8 @@ def generate_html_for_algorithm(algorithm, predictions, bank_state, file_name):
         p.get("bet_amount", 0) for p in algo_predictions
         if p.get("status") in ("win", "lose")
     )
+    if total_staked_override is not None:
+        total_staked = total_staked_override
     roi = round(profit / total_staked * 100, 1) if total_staked else 0.0
 
     current_bet = bank_state.get("current_bet", 0)
@@ -61,6 +64,8 @@ def generate_html_for_algorithm(algorithm, predictions, bank_state, file_name):
     suits = Counter()
     suits_win = Counter()
     for p in algo_predictions:
+        if virtual and p.get("status") not in ("win", "lose"):
+            continue
         s = p.get("predicted_suit")
         if s:
             suits[s] += 1
@@ -310,6 +315,8 @@ tr:hover td { background: rgba(0, 179, 255, 0.05); }
 
 <h1>__BRAND__ — __ALGO__</h1>
 
+__NAV__
+
 <div class="cards">
 <div class="card"><div class="label">Баланс</div><div class="value">__BALANCE__ ₽</div></div>
 <div class="card"><div class="label">Профит</div><div class="value __PROFIT_CLASS__">__PROFIT__ ₽</div></div>
@@ -363,6 +370,11 @@ __ROWS__
 </body>
 </html>"""
 
+    nav = ('<div class="bot-btn-wrap"><a class="bot-btn" href="/">Bas_v2.0</a> '
+           '<a class="bot-btn" href="/stats_player_suits.html">Bas_v2.1 · тест</a></div>')
+    if virtual:
+        nav += '<p class="updated">Виртуальный учёт · расчёт по условному коэффициенту, не реальные ставки.</p>'
+    html = html.replace("__NAV__", nav)
     html = html.replace("__BRAND__", BRAND_NAME)
     html = html.replace("__LOGO__", LOGO_URL)
     html = html.replace("__BOT_LINK__", BOT_LINK)
@@ -383,6 +395,8 @@ __ROWS__
     html = html.replace("__ROWS__", rows_html)
     html = html.replace("__UPDATED__", updated)
 
+    if virtual:
+        html = html.replace("₽", "ед.").replace("Текущая ставка", "Базовая виртуальная ставка")
     try:
         with open(file_name, "w", encoding="utf-8") as f:
             f.write(html)

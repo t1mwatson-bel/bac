@@ -30,6 +30,7 @@ import parsers
 import telegram_api
 import stats as stats_module
 import web_server
+import player_suits
 
 
 validate_env()
@@ -48,6 +49,8 @@ telegram_offset = 0
 sleeping = False
 
 last_cleanup_date = None
+player_lab = None
+player_stats_dirty = False
 
 
 # =====================================================================
@@ -90,6 +93,20 @@ def save_predictions():
 
 def generate_stats():
     stats_module.generate_stats(predictions)
+    generate_player_stats()
+
+
+def generate_player_stats():
+    global player_stats_dirty
+    if player_lab is not None:
+        try:
+            rows, state, staked = player_lab.report()
+            stats_module.generate_html_for_algorithm(
+                player_suits.ALGORITHM, rows, state, player_suits.STATS_FILE,
+                virtual=True, total_staked_override=staked)
+            player_stats_dirty = False
+        except Exception as e:
+            print(f"⚠️ Bas_v2.1: статистика: {type(e).__name__}", flush=True)
 
 
 # =====================================================================
@@ -615,6 +632,7 @@ def finalize_pending_games():
 # =====================================================================
 
 def process_telegram_updates(offset):
+    global player_stats_dirty
     updates = telegram_api.get_updates(offset)
 
     for update in updates:
@@ -639,6 +657,20 @@ def process_telegram_updates(offset):
         game_number = int(number_match.group(1))
 
         game = parsers.parse_game_message(text)
+
+        # Independent algorithm sees live edits before the old 30-second gate.
+        # Its state, timing, messages and accounting never touch the old path.
+        if player_lab is not None:
+            try:
+                post = update.get("channel_post") or update.get("edited_channel_post") or {}
+                now = time.time()
+                post_time = post.get("date", now)
+                event_time = post.get("edit_date", post_time)
+                if player_lab.observe(game_number, game, post_time, event_time, now,
+                                      allow_trigger=not sleeping and not is_sleep_time()):
+                    player_stats_dirty = True
+            except Exception as e:
+                print(f"⚠️ Bas_v2.1: обработка: {type(e).__name__}", flush=True)
 
         # проверяем, не пора ли отправить прогноз
         try_send_prediction(game_number)
@@ -712,7 +744,7 @@ def cleanup_predictions():
 # =====================================================================
 
 def main():
-    global telegram_offset
+    global telegram_offset, player_lab, player_stats_dirty
 
     print("", flush=True)
     print("==================================================", flush=True)
@@ -741,6 +773,25 @@ def main():
 
     load_predictions()
 
+    # Separate database and separate Telegram session; old bank and predictions untouched.
+    try:
+        from functools import partial
+        import requests
+        player_lab = player_suits.PlayerSuits()
+        session = requests.Session()
+        session.headers.update(telegram_api.SESSION.headers)
+        threading.Thread(
+            target=player_lab.worker,
+            args=(threading.Event(),
+                  partial(telegram_api.telegram_send, session=session),
+                  partial(telegram_api.telegram_edit, session=session)),
+            daemon=True,
+        ).start()
+        print("🧪 Bas_v2.1: отдельный тестовый учёт включён", flush=True)
+    except Exception as e:
+        player_lab = None
+        print(f"⚠️ Bas_v2.1: запуск: {type(e).__name__}", flush=True)
+
     telegram_offset = telegram_api.load_offset()
 
     print(f"📌 Telegram offset: {telegram_offset}", flush=True)
@@ -766,6 +817,14 @@ def main():
             telegram_offset = process_telegram_updates(telegram_offset)
             finalize_pending_games()
             check_predictions()
+            if player_lab is not None:
+                try:
+                    if player_lab.settle():
+                        player_stats_dirty = True
+                    if player_stats_dirty:
+                        generate_player_stats()
+                except Exception as e:
+                    print(f"⚠️ Bas_v2.1: сверка: {type(e).__name__}", flush=True)
             cleanup_games_cache()
             cleanup_predictions()
 

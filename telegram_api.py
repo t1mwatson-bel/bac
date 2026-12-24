@@ -59,9 +59,9 @@ def save_offset(offset):
 # SEND
 # =====================================================================
 
-def telegram_send(text):
+def telegram_send(text, session=None):
     try:
-        response = SESSION.post(
+        response = (session if session is not None else SESSION).post(
             f"{TELEGRAM_API}/sendMessage",
             json={
                 "chat_id": CHANNEL_PROGNOZ,
@@ -85,12 +85,12 @@ def telegram_send(text):
     return None
 
 
-def telegram_edit(message_id, text):
+def telegram_edit(message_id, text, session=None):
     if not message_id:
         return False
 
     try:
-        response = SESSION.post(
+        response = (session if session is not None else SESSION).post(
             f"{TELEGRAM_API}/editMessageText",
             json={
                 "chat_id": CHANNEL_PROGNOZ,
@@ -101,7 +101,9 @@ def telegram_edit(message_id, text):
             timeout=10,
         )
 
-        return bool(response.json().get("ok"))
+        data = response.json()
+        return bool(data.get("ok") or (session is not None and
+                    "message is not modified" in str(data.get("description", "")).lower()))
 
     except Exception as e:
         print(f"⚠️ Ошибка редактирования Telegram: {e}", flush=True)

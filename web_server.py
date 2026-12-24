@@ -14,7 +14,19 @@ def start_web_server():
         pass
 
     class StatsHandler(http.server.SimpleHTTPRequestHandler):
+        def _private_player_file(self):
+            name = os.path.basename(self.translate_path(self.path))
+            return name.startswith(("player_suits", "test_player_suits"))
+
+        def do_HEAD(self):
+            if self._private_player_file():
+                return self.send_error(404)
+            return super().do_HEAD()
+
         def do_GET(self):
+            if self._private_player_file():
+                return self.send_error(404)
+
             if self.path in ("/", "/health"):
                 if os.path.exists(STATS_HTML_FILE):
                     self.path = "/" + STATS_HTML_FILE
