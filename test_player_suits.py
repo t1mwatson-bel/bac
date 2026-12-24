@@ -71,13 +71,14 @@ class PlayerSuitsTest(unittest.TestCase):
             self.finish(n, "6♦️K♣️", at)
             self.lab.deliver_one(self.send, self.edit, NOW+at+30)
             self.lab.deliver_one(self.send, self.edit, NOW+at+31)
-        self.assertEqual(self.send.call_count, 3)
-        self.assertIn("Д2", self.send.call_args.args[0])
+        self.send.assert_called_once()
+        self.assertIn("Д2 ⏳", self.edit.call_args.args[1])
+        self.assertEqual(self.edit.call_args.args[0], 100)
         self.finish(103, "6♠️K♦️", 360)
         self.lab.deliver_one(self.send, self.edit, NOW+390)
         series, bank_state, staked = self.report()
         self.assertEqual((series[0]["status"], series[0]["dogon"]), ("win", 2))
-        # All published steps receive the current series summary, not a local loss.
+        # The same initial card receives every revision of the series.
         while self.lab.deliver_one(self.send, self.edit, NOW+391):
             pass
         self.assertGreaterEqual(self.edit.call_count, 3)
@@ -120,6 +121,53 @@ class PlayerSuitsTest(unittest.TestCase):
         self.assertEqual(state["balance"], START_BALANCE+31)
         self.assertEqual(staked, 185)
         self.assertFalse(self.lab.deliver_one(self.send, self.edit, NOW+271))
+
+    def test_duplicate_example_d1_reuses_initial_card_and_survives_restart(self):
+        self.put(522, "6♦️K♥️")
+        self.lab.deliver_one(self.send, self.edit, NOW)
+        self.finish(523, "6♦️K♣️", 120)
+        self.assertTrue(self.lab.deliver_one(self.send, self.edit, NOW+150))
+        mid, msg = self.edit.call_args.args
+        self.assertEqual(mid, 100)
+        self.assertIn("#N523 → #N524", msg)
+        self.assertIn("Д0 ❌ · Д1 ⏳", msg)
+        self.send.assert_called_once()
+        self.lab = PlayerSuits(self.db)
+        self.assertFalse(self.lab.deliver_one(self.send, self.edit, NOW+151))
+        self.finish(524, "6♥️K♦️", 240)
+        self.assertTrue(self.lab.deliver_one(self.send, self.edit, NOW+270))
+        self.assertEqual(self.edit.call_args.args[0], 100)
+        self.assertIn("Д1 ✅", self.edit.call_args.args[1])
+        self.assertFalse(self.lab.deliver_one(self.send, self.edit, NOW+271))
+        self.send.assert_called_once()
+
+    def test_upgrade_ignores_existing_duplicate_card(self):
+        self.put(522, "6♦️K♥️")
+        self.lab.deliver_one(self.send, self.edit, NOW)
+        self.finish(523, "6♦️K♣️", 120)
+        with self.lab.db() as db:
+            db.execute("UPDATE attempts SET message_id=101,notified=1 WHERE dogon=1")
+            db.execute("UPDATE attempts SET edited=11")
+        self.lab = PlayerSuits(self.db)
+        self.assertFalse(self.lab.deliver_one(self.send, self.edit, NOW+151))
+        self.finish(524, "6♥️K♦️", 240)
+        self.assertTrue(self.lab.deliver_one(self.send, self.edit, NOW+270))
+        self.edit.assert_called_once()
+        self.assertEqual(self.edit.call_args.args[0], 100)
+        self.assertFalse(self.lab.deliver_one(self.send, self.edit, NOW+271))
+        self.send.assert_called_once()
+
+    def test_first_available_followup_card_when_d0_was_not_sent(self):
+        self.put(522, "6♦️K♥️")
+        self.finish(523, "6♦️K♣️", 120)
+        self.assertTrue(self.lab.deliver_one(self.send, self.edit, NOW+150))
+        self.assertIn("Д0 ❌ · Д1 ⏳", self.send.call_args.args[0])
+        self.assertFalse(self.lab.deliver_one(self.send, self.edit, NOW+151))
+        self.finish(524, "6♥️K♦️", 240)
+        self.assertTrue(self.lab.deliver_one(self.send, self.edit, NOW+270))
+        self.assertIn("Д1 ✅", self.edit.call_args.args[1])
+        self.assertEqual(self.edit.call_args.args[0], 100)
+        self.send.assert_called_once()
 
     def test_three_misses_no_d3(self):
         self.put(100)

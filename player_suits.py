@@ -207,10 +207,11 @@ class PlayerSuits:
                 f"🧪 Тестовый учёт\n{overview}\n{label}: {pnl:+.2f} ед.")
 
     def deliver_one(self, send, edit, now=None):
-        """Edit sent cards with the entire series, including skipped notifications.
+        """Publish at most one card per series; edit it for every later step.
 
-        edited values 0..2 are the old attempt-only states, so versions >= 11
-        also refresh already published cards from the previous release.
+        Existing databases may have multiple message IDs per series. The
+        earliest published step is canonical; never publish or refresh the
+        duplicate follow-up cards. All attempts remain in the virtual ledger.
         """
         now = time.time() if now is None else now
         with self.db() as db:
@@ -218,8 +219,19 @@ class PlayerSuits:
             db.execute("""UPDATE attempts SET notified=1 WHERE notified=0
                           AND (status!='pending' OR created<? OR seq<=?)""",
                        (now - FRESH_SECONDS, latest if latest is not None else -1))
-            row = db.execute("""SELECT a.*,s.suit FROM attempts a JOIN series s ON s.id=a.series_id
-                    WHERE a.status='pending' AND a.notified=0 ORDER BY a.created,a.series_id LIMIT 1""").fetchone()
+            # A follow-up is displayed by editing the series' first card,
+            # even if it is still early enough to send a separate message.
+            db.execute("""UPDATE attempts SET notified=1 WHERE notified=0
+                          AND EXISTS (SELECT 1 FROM attempts published
+                             WHERE published.series_id=attempts.series_id
+                             AND published.message_id IS NOT NULL)""")
+            row = db.execute("""SELECT a.*,s.suit,s.status AS series_status
+                    FROM attempts a JOIN series s ON s.id=a.series_id
+                    WHERE a.status='pending' AND a.notified=0
+                    AND NOT EXISTS (SELECT 1 FROM attempts published
+                        WHERE published.series_id=a.series_id
+                        AND published.message_id IS NOT NULL)
+                    ORDER BY a.created,a.series_id LIMIT 1""").fetchone()
             editing = False
             steps = []
             if row is None:
@@ -233,11 +245,14 @@ class PlayerSuits:
                     FROM attempts a JOIN series s ON s.id=a.series_id
                     JOIN revisions r ON r.series_id=a.series_id
                     WHERE a.message_id IS NOT NULL AND a.edited<r.version
+                    AND a.dogon=(SELECT MIN(published.dogon) FROM attempts published
+                        WHERE published.series_id=a.series_id
+                        AND published.message_id IS NOT NULL)
                     ORDER BY s.created,a.dogon LIMIT 1""").fetchone()
                 editing = True
-                if row is not None:
-                    steps = db.execute("SELECT * FROM attempts WHERE series_id=? ORDER BY dogon",
-                                       (row["series_id"],)).fetchall()
+            if row is not None and (editing or row["dogon"] > 0):
+                steps = db.execute("SELECT * FROM attempts WHERE series_id=? ORDER BY dogon",
+                                   (row["series_id"],)).fetchall()
         if row is None:
             return False
         if editing:
@@ -257,12 +272,15 @@ class PlayerSuits:
                                   WHERE series_id=? AND dogon=?""",
                                (row["series_id"], row["dogon"]))
         else:
-            mid = send(self.message(row))
+            # If D0 never reached Telegram, the first available follow-up
+            # becomes the canonical card and includes the prior result.
+            mid = send(self.series_message(row, steps) if steps else self.message(row))
             if mid:
+                version = 10 + sum(x["status"] != "pending" for x in steps) if steps else 0
                 with self.db() as db:
-                    db.execute("""UPDATE attempts SET notified=1,message_id=?
+                    db.execute("""UPDATE attempts SET notified=1,message_id=?,edited=?
                                   WHERE series_id=? AND dogon=?""",
-                               (mid, row["series_id"], row["dogon"]))
+                               (mid, version, row["series_id"], row["dogon"]))
         return True
 
     def worker(self, stop, send, edit):
