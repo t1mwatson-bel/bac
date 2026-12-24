@@ -188,39 +188,74 @@ class PlayerSuits:
                 f"🧠 Алгоритм: <b>{ALGORITHM}</b>\n"
                 "🧪 Тестовый учёт" + (f"\nРезультат: {row['pnl']:+.2f} ед." if result and row["status"] in ("win", "lose") else ""))
 
+    @staticmethod
+    def series_message(row, steps):
+        """A losing intermediate attempt is not a losing series."""
+        first, current = steps[0], steps[-1]
+        target = f"#N{number(first['seq'])}"
+        if first["seq"] != current["seq"]:
+            target += f" → #N{number(current['seq'])}"
+        marks = {"win": "✅", "lose": "❌", "expired": "⚪️", "pending": "⏳"}
+        series_status = row["series_status"]
+        mark = marks[series_status]
+        overview = " · ".join(f"Д{x['dogon']} {marks[x['status']]}" for x in steps)
+        pnl = sum(x["pnl"] for x in steps)
+        label = "Промежуточный результат" if series_status == "pending" else "Итог серии"
+        return (f"🎯 Игра: <b>{target}</b> {row['suit']}{mark}\n"
+                f"💰 Виртуальная ставка: <b>{current['stake']:.0f}</b> (Д{current['dogon']})\n"
+                f"🧠 Алгоритм: <b>{ALGORITHM}</b>\n"
+                f"🧪 Тестовый учёт\n{overview}\n{label}: {pnl:+.2f} ед.")
+
     def deliver_one(self, send, edit, now=None):
-        """One network operation per call, no lock while doing network I/O."""
+        """Edit sent cards with the entire series, including skipped notifications.
+
+        edited values 0..2 are the old attempt-only states, so versions >= 11
+        also refresh already published cards from the previous release.
+        """
         now = time.time() if now is None else now
         with self.db() as db:
             latest = db.execute("SELECT MAX(seq) FROM games").fetchone()[0]
-            # Do not send already started games or expired/settled cards.
             db.execute("""UPDATE attempts SET notified=1 WHERE notified=0
                           AND (status!='pending' OR created<? OR seq<=?)""",
                        (now - FRESH_SECONDS, latest if latest is not None else -1))
             row = db.execute("""SELECT a.*,s.suit FROM attempts a JOIN series s ON s.id=a.series_id
                     WHERE a.status='pending' AND a.notified=0 ORDER BY a.created,a.series_id LIMIT 1""").fetchone()
             editing = False
+            steps = []
             if row is None:
-                row = db.execute("""SELECT a.*,s.suit FROM attempts a JOIN series s ON s.id=a.series_id
-                    WHERE a.status!='pending' AND a.message_id IS NOT NULL AND a.edited=0
-                    ORDER BY a.settled,a.series_id LIMIT 1""").fetchone()
+                # The series version advances even when a follow-up Telegram
+                # notification was skipped because its game already started.
+                row = db.execute("""WITH revisions AS (
+                       SELECT series_id, 10+COUNT(*) AS version FROM attempts
+                       WHERE status!='pending' GROUP BY series_id
+                    )
+                    SELECT a.*,s.suit,s.status AS series_status,r.version
+                    FROM attempts a JOIN series s ON s.id=a.series_id
+                    JOIN revisions r ON r.series_id=a.series_id
+                    WHERE a.message_id IS NOT NULL AND a.edited<r.version
+                    ORDER BY s.created,a.dogon LIMIT 1""").fetchone()
                 editing = True
+                if row is not None:
+                    steps = db.execute("SELECT * FROM attempts WHERE series_id=? ORDER BY dogon",
+                                       (row["series_id"],)).fetchall()
         if row is None:
             return False
         if editing:
-            ok = edit(row["message_id"], self.message(row, True))
+            ok = edit(row["message_id"], self.series_message(row, steps))
             with self.db() as db:
                 if ok:
-                    db.execute("UPDATE attempts SET edited=1 WHERE series_id=? AND dogon=?",
-                               (row["series_id"], row["dogon"]))
+                    db.execute("""UPDATE attempts SET edited=?,edit_tries=0
+                                  WHERE series_id=? AND dogon=?""",
+                               (row["version"], row["series_id"], row["dogon"]))
+                elif row["edit_tries"] >= 4:
+                    db.execute("""UPDATE attempts SET edited=?,edit_tries=0
+                                  WHERE series_id=? AND dogon=?""",
+                               (row["version"], row["series_id"], row["dogon"]))
+                    log.warning("Bas_v2.1: результат сохранён, но сообщение не отредактировано")
                 else:
-                    # Do not let a deleted/inaccessible card block all later edits.
-                    db.execute("""UPDATE attempts SET edit_tries=edit_tries+1,
-                                  edited=CASE WHEN edit_tries>=4 THEN 2 ELSE 0 END
+                    db.execute("""UPDATE attempts SET edit_tries=edit_tries+1
                                   WHERE series_id=? AND dogon=?""",
                                (row["series_id"], row["dogon"]))
-                    if row["edit_tries"] >= 4:
-                        log.warning("Bas_v2.1: результат сохранён, но сообщение не отредактировано")
         else:
             mid = send(self.message(row))
             if mid:

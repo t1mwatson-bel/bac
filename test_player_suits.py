@@ -77,11 +77,49 @@ class PlayerSuitsTest(unittest.TestCase):
         self.lab.deliver_one(self.send, self.edit, NOW+390)
         series, bank_state, staked = self.report()
         self.assertEqual((series[0]["status"], series[0]["dogon"]), ("win", 2))
-        self.assertEqual(self.edit.call_count, 3)
+        # All published steps receive the current series summary, not a local loss.
+        while self.lab.deliver_one(self.send, self.edit, NOW+391):
+            pass
+        self.assertGreaterEqual(self.edit.call_count, 3)
         self.assertIn("✅", self.edit.call_args.args[1])
+        self.assertIn("Д2 ✅", self.edit.call_args.args[1])
+        self.assertIn("Итог серии", self.edit.call_args.args[1])
         bets = series[0]["bets"]
         self.assertEqual(staked, sum(bets))
         self.assertAlmostEqual(bank_state["balance"], START_BALANCE-bets[0]-bets[1]+bets[2]*(WIN_COEF-1), places=2)
+
+    def test_real_example_d1_hit_edits_initial_card_even_if_d1_notice_skipped(self):
+        # #N485 missed, #N486 already started before 485 finalization.
+        self.put(484)
+        self.lab.deliver_one(self.send, self.edit, NOW)
+        self.put(485, "6♥️K♦️", marker="✅", at=120, allow=False)
+        self.put(486, "6♥️7♠️8♣️", dealer="", at=140, allow=False)
+        self.lab.settle(NOW+150)
+        self.assertTrue(self.lab.deliver_one(self.send, self.edit, NOW+150))
+        mid, msg = self.edit.call_args.args
+        self.assertEqual(mid, 100)
+        self.assertIn("Д0 ❌ · Д1 ⏳", msg)
+        self.assertNotIn("Итог серии", msg)
+        self.send.assert_called_once()
+        # Simulate the old version's already-edited D0 card. The migration
+        # requires no database reset; the next delivery revises the same card.
+        with self.lab.db() as db:
+            db.execute("UPDATE attempts SET edited=1 WHERE dogon=0")
+        self.lab = PlayerSuits(self.db)
+        self.put(486, "6♥️7♠️8♣️", dealer="", marker="✅", tag="#O", at=240, allow=False)
+        self.lab.settle(NOW+270)
+        self.assertTrue(self.lab.deliver_one(self.send, self.edit, NOW+270))
+        mid, msg = self.edit.call_args.args
+        self.assertEqual(mid, 100)
+        self.assertIn("#N485 → #N486", msg)
+        self.assertIn("♠️✅", msg)
+        self.assertIn("Д0 ❌ · Д1 ✅", msg)
+        self.assertIn("Итог серии: +31.00 ед.", msg)
+        series, state, staked = self.report()
+        self.assertEqual((series[0]["status"], series[0]["dogon"]), ("win", 1))
+        self.assertEqual(state["balance"], START_BALANCE+31)
+        self.assertEqual(staked, 185)
+        self.assertFalse(self.lab.deliver_one(self.send, self.edit, NOW+271))
 
     def test_three_misses_no_d3(self):
         self.put(100)
